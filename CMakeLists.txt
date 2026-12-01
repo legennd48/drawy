@@ -46,8 +46,27 @@ qt_create_translation(QM_FILES ${CMAKE_SOURCE_DIR} ${TS_FILES})
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ZSTD REQUIRED libzstd)
 
+find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h
+    PATH_SUFFIXES onnxruntime onnxruntime/core/session
+    REQUIRED
+)
+find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
+
 target_include_directories(${PROJECT_NAME} PRIVATE ${ZSTD_INCLUDE_DIRS})
-target_link_libraries(${PROJECT_NAME} PRIVATE ${ZSTD_LIBRARIES})
+target_include_directories(${PROJECT_NAME} PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
+target_link_libraries(${PROJECT_NAME} PRIVATE ${ZSTD_LIBRARIES} ${ONNXRUNTIME_LIBRARY})
+
+include(CTest)
+if (BUILD_TESTING)
+    add_executable(onlinehtrrecognizertest
+        tests/onlinehtrrecognizertest.cpp
+        src/handwriting/onlinehtrrecognizer.cpp
+        src/resources/res.qrc
+    )
+    target_include_directories(onlinehtrrecognizertest PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
+    target_link_libraries(onlinehtrrecognizertest PRIVATE Qt6::Core ${ONNXRUNTIME_LIBRARY})
+    add_test(NAME onlinehtrrecognizertest COMMAND onlinehtrrecognizertest)
+endif()
 
 # Set bundle properties for macOS / iOS.
 if (APPLE)
@@ -70,6 +89,9 @@ install(TARGETS ${PROJECT_NAME}
     BUNDLE DESTINATION .
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(FILES LICENSES/MIT-OnlineHTR.txt
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/${PROJECT_NAME}
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::OpenGLWidgets)

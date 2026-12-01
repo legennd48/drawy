@@ -23,13 +23,16 @@ public:
 
     Tool &tool(Tool::Type type) const;
     void changeTool(Tool::Type type);
+    void addAssistedHandwritingToggle();
 
 signals:
     void toolChanged(Tool &);
+    void assistedHandwritingToggled(bool enabled);
 
 private:
     QButtonGroup *m_group{};
     QHBoxLayout *m_layout{};
+    QPushButton *m_assistedHandwritingButton{};
     std::unordered_map<int, std::shared_ptr<Tool>> m_tools{};
     void createButtons() const;
 

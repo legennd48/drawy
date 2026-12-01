@@ -77,6 +77,26 @@ Tool &ToolBar::tool(Tool::Type type) const {
     return *m_tools.at(type);
 }
 
+void ToolBar::addAssistedHandwritingToggle() {
+    if (m_assistedHandwritingButton != nullptr) {
+        return;
+    }
+
+    m_assistedHandwritingButton = new QPushButton(tr("Assisted Handwriting"), this);
+    m_assistedHandwritingButton->setCheckable(true);
+    m_assistedHandwritingButton->setAccessibleName(tr("Assisted Handwriting"));
+    m_assistedHandwritingButton->setToolTip(
+        tr("Turn on to recognize pen strokes as editable text."));
+    m_assistedHandwritingButton->setProperty("class", "drawlyToolButton");
+    m_assistedHandwritingButton->setCursor(Qt::PointingHandCursor);
+    m_layout->addWidget(m_assistedHandwritingButton);
+
+    QObject::connect(m_assistedHandwritingButton,
+                     &QPushButton::toggled,
+                     this,
+                     &ToolBar::assistedHandwritingToggled);
+}
+
 // PRIVATE SLOTS
 void ToolBar::onToolChanged(int id) {
     emit toolChanged(curTool());

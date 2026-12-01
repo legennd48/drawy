@@ -67,6 +67,7 @@ void UIContext::setUIContext() {
     m_toolBar->addTool(std::make_shared<EraserTool>(), Tool::Eraser);
     m_toolBar->addTool(std::make_shared<TextTool>(), Tool::Text);
     m_toolBar->addTool(std::make_shared<MoveTool>(), Tool::Move);
+    m_toolBar->addAssistedHandwritingToggle();
 
     // TODO: Define their functions somewhere else
     m_actionBar->addButton("Save to File", IconManager::ACTION_SAVE, 6);

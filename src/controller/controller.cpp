@@ -5,23 +5,43 @@
 #include "controller.hpp"
 
 #include <QDateTime>
+#include <QInputDialog>
+#include <QLineF>
+#include <QMessageBox>
 #include <QWheelEvent>
+
+#include <algorithm>
+#include <exception>
+#include <utility>
 
 #include "../canvas/canvas.hpp"
 #include "../common/constants.hpp"
+#include "../command/commandhistory.hpp"
+#include "../command/insertitemcommand.hpp"
 #include "../common/renderitems.hpp"
 #include "../components/toolbar.hpp"
 #include "../context/applicationcontext.hpp"
+#include "../context/coordinatetransformer.hpp"
 #include "../context/renderingcontext.hpp"
 #include "../context/spatialcontext.hpp"
 #include "../context/uicontext.hpp"
 #include "../event/event.hpp"
+#include "../item/text.hpp"
+#include "../properties/widgets/propertymanager.hpp"
 #include "../tools/tool.hpp"
 
 Controller::Controller(QObject *parent)
     : QObject{parent},
       m_context(ApplicationContext::instance(dynamic_cast<QWidget *>(parent))) {
     m_context->setContexts();
+    m_handwritingTimer.setSingleShot(true);
+    m_handwritingTimer.setInterval(900);
+
+    QObject::connect(&m_context->uiContext().toolBar(),
+                     &ToolBar::assistedHandwritingToggled,
+                     this,
+                     &Controller::setAssistedHandwritingEnabled);
+    QObject::connect(&m_handwritingTimer, &QTimer::timeout, this, &Controller::recognizeHandwriting);
 }
 
 Controller::~Controller() {
@@ -29,6 +49,14 @@ Controller::~Controller() {
 }
 
 void Controller::mousePressed(QMouseEvent *event) {
+    if (m_assistedHandwritingEnabled && event->button() == Qt::LeftButton) {
+        m_handwritingTimer.stop();
+        m_capturingHandwriting = true;
+        m_currentHandwritingStroke.clear();
+        captureHandwritingPoint(event->position());
+        return;
+    }
+
     // No on really clicks in this corner (0, 0) and this solves a
     // bug on Hyprland where it would register a mouse press in this corner
     if (event->pos() == QPoint{0, 0})
@@ -97,6 +125,11 @@ void Controller::mouseTripleClick(QMouseEvent *event) {
 }
 
 void Controller::mouseMoved(QMouseEvent *event) {
+    if (m_capturingHandwriting) {
+        captureHandwritingPoint(event->position());
+        return;
+    }
+
     m_mouseMoved = true;
 
     Event &contextEvent{m_context->uiContext().event()};
@@ -116,6 +149,12 @@ void Controller::mouseMoved(QMouseEvent *event) {
 }
 
 void Controller::mouseReleased(QMouseEvent *event) {
+    if (m_capturingHandwriting && event->button() == Qt::LeftButton) {
+        captureHandwritingPoint(event->position());
+        finishHandwritingStroke();
+        return;
+    }
+
     Event &contextEvent{m_context->uiContext().event()};
     ToolBar &toolBar{m_context->uiContext().toolBar()};
     Canvas &canvas{m_context->renderingContext().canvas()};
@@ -170,6 +209,87 @@ void Controller::leave(QEvent *event) {
     ToolBar &toolBar{m_context->uiContext().toolBar()};
 
     toolBar.curTool().leave(m_context);
+}
+
+void Controller::setAssistedHandwritingEnabled(bool enabled) {
+    m_assistedHandwritingEnabled = enabled;
+}
+
+void Controller::captureHandwritingPoint(const QPointF &position) {
+    Canvas &canvas{m_context->renderingContext().canvas()};
+    CoordinateTransformer &transformer{m_context->spatialContext().coordinateTransformer()};
+    const QPointF worldPosition{
+        transformer.viewToWorld(position * canvas.scale())};
+
+    if (m_currentHandwritingStroke.isEmpty() ||
+        QLineF(m_currentHandwritingStroke.back(), worldPosition).length() > 0.1) {
+        m_currentHandwritingStroke.push_back(worldPosition);
+    }
+}
+
+void Controller::finishHandwritingStroke() {
+    m_capturingHandwriting = false;
+    if (!m_currentHandwritingStroke.isEmpty()) {
+        m_pendingHandwritingStrokes.push_back(std::move(m_currentHandwritingStroke));
+        m_currentHandwritingStroke.clear();
+        m_handwritingTimer.start();
+    }
+}
+
+void Controller::recognizeHandwriting() {
+    if (m_pendingHandwritingStrokes.isEmpty()) {
+        return;
+    }
+
+    Canvas &canvas{m_context->renderingContext().canvas()};
+    try {
+        if (!m_handwritingRecognizer) {
+            m_handwritingRecognizer = std::make_unique<OnlineHtrRecognizer>();
+        }
+
+        const QString recognizedText = m_handwritingRecognizer->recognize(m_pendingHandwritingStrokes);
+        bool accepted = false;
+        const QString correctedText = QInputDialog::getText(
+            &canvas,
+            tr("Assisted Handwriting"),
+            tr("Review or correct the recognized text:"),
+            QLineEdit::Normal,
+            recognizedText,
+            &accepted);
+
+        if (!accepted || correctedText.trimmed().isEmpty()) {
+            m_pendingHandwritingStrokes.clear();
+            return;
+        }
+
+        QPointF textPosition = m_pendingHandwritingStrokes.front().front();
+        for (const auto &stroke : m_pendingHandwritingStrokes) {
+            for (const auto &point : stroke) {
+                textPosition.setX(std::min(textPosition.x(), point.x()));
+                textPosition.setY(std::min(textPosition.y(), point.y()));
+            }
+        }
+
+        auto textItem = std::make_shared<TextItem>();
+        auto &uiContext = m_context->uiContext();
+        textItem->setProperty(Property::StrokeColor,
+                              uiContext.propertyManager().value(Property::StrokeColor));
+        textItem->setProperty(Property::FontSize,
+                              uiContext.propertyManager().value(Property::FontSize));
+        textItem->createTextBox(textPosition);
+        textItem->insertText(correctedText);
+
+        m_context->spatialContext().commandHistory().insert(
+            std::make_shared<InsertItemCommand>(QVector<std::shared_ptr<Item>>{textItem}));
+        m_context->renderingContext().markForRender();
+        m_context->renderingContext().markForUpdate();
+        m_pendingHandwritingStrokes.clear();
+    } catch (const std::exception &error) {
+        QMessageBox::warning(
+            &canvas,
+            tr("Handwriting Recognition Failed"),
+            QString::fromUtf8(error.what()));
+    }
 }
 
 void Controller::wheel(QWheelEvent *event) {

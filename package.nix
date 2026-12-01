@@ -1,22 +1,22 @@
 {
   stdenv,
   lib,
-  fetchFromGitHub,
   makeDesktopItem,
   cmake,
   wrapQtAppsHook,
+  pkg-config,
   qt6,
+  onnxruntime,
+  zstd,
 }:
 
 stdenv.mkDerivation rec {
   pname = "drawy";
-  version = "1.0.0";
+  version = "0.1";
 
-  src = fetchFromGitHub {
-    owner = "Prayag2";
-    repo = pname;
-    rev = "1.0.0-alpha";
-    sha256 = "sha256-5hv6iBTXTXwsmtjzRA+dAIzx/5jtWcOEfORMK0l1DSk=";
+  src = lib.cleanSourceWith {
+    src = ./.;
+    filter = path: type: baseNameOf path != "build";
   };
 
   strictDeps = true;
@@ -24,6 +24,7 @@ stdenv.mkDerivation rec {
   nativeBuildInputs = [
     cmake
     wrapQtAppsHook
+    pkg-config
   ];
 
   desktopItem = makeDesktopItem {
@@ -39,6 +40,8 @@ stdenv.mkDerivation rec {
   buildInputs = [
     qt6.qtbase
     qt6.qttools
+    onnxruntime
+    zstd
   ];
 
   installPhase = ''
@@ -55,6 +58,7 @@ stdenv.mkDerivation rec {
     install -Dm644 ${./assets/logo-256.png} $out/share/icons/hicolor/256x256/apps/drawy.png
     install -Dm644 ${./assets/logo-512.png} $out/share/icons/hicolor/512x512/apps/drawy.png
     install -Dm644 ${./assets/logo.svg} $out/share/icons/hicolor/scalable/apps/drawy.svg
+    install -Dm644 ${./LICENSES/MIT-OnlineHTR.txt} $out/share/licenses/drawy/MIT-OnlineHTR.txt
 
     runHook postInstall
   '';
@@ -66,7 +70,7 @@ stdenv.mkDerivation rec {
       yzhou216
     ];
     homepage = "https://github.com/Prayag2/drawy";
-    license = licenses.gpl3Only;
+    license = licenses.gpl3Plus;
     platforms = platforms.linux;
   };
 }

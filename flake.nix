@@ -39,6 +39,7 @@
                 qt6.qttools
                 qt6.qtbase
                 qtcreator
+                onnxruntime
 
                 cmake
                 bear
