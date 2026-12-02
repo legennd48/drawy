@@ -5,19 +5,17 @@
 #include "controller.hpp"
 
 #include <QDateTime>
-#include <QInputDialog>
 #include <QLineF>
-#include <QMessageBox>
 #include <QWheelEvent>
-
+#include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <exception>
 #include <utility>
 
 #include "../canvas/canvas.hpp"
-#include "../common/constants.hpp"
 #include "../command/commandhistory.hpp"
 #include "../command/insertitemcommand.hpp"
+#include "../common/constants.hpp"
 #include "../common/renderitems.hpp"
 #include "../components/toolbar.hpp"
 #include "../context/applicationcontext.hpp"
@@ -26,6 +24,8 @@
 #include "../context/spatialcontext.hpp"
 #include "../context/uicontext.hpp"
 #include "../event/event.hpp"
+#include "../handwriting/handwritingoverlay.hpp"
+#include "../handwriting/handwritingreviewwidget.hpp"
 #include "../item/text.hpp"
 #include "../properties/widgets/propertymanager.hpp"
 #include "../tools/tool.hpp"
@@ -37,11 +37,36 @@ Controller::Controller(QObject *parent)
     m_handwritingTimer.setSingleShot(true);
     m_handwritingTimer.setInterval(900);
 
+    Canvas &canvas{m_context->renderingContext().canvas()};
+    m_handwritingOverlay =
+        new HandwritingOverlay(&canvas, &m_context->spatialContext().coordinateTransformer());
+    m_handwritingReview = new HandwritingReviewWidget(&canvas);
+    m_handwritingReview->hide();
+
     QObject::connect(&m_context->uiContext().toolBar(),
                      &ToolBar::assistedHandwritingToggled,
                      this,
                      &Controller::setAssistedHandwritingEnabled);
-    QObject::connect(&m_handwritingTimer, &QTimer::timeout, this, &Controller::recognizeHandwriting);
+    QObject::connect(&m_handwritingTimer,
+                     &QTimer::timeout,
+                     this,
+                     &Controller::queueHandwritingBatch);
+    QObject::connect(&m_recognitionWatcher,
+                     &QFutureWatcher<HandwritingRecognitionResult>::finished,
+                     this,
+                     &Controller::showHandwritingResult);
+    QObject::connect(m_handwritingReview,
+                     &HandwritingReviewWidget::acceptRequested,
+                     this,
+                     &Controller::acceptHandwriting);
+    QObject::connect(m_handwritingReview,
+                     &HandwritingReviewWidget::retryRequested,
+                     this,
+                     &Controller::recognizeCurrentHandwritingBatch);
+    QObject::connect(m_handwritingReview,
+                     &HandwritingReviewWidget::discardRequested,
+                     this,
+                     &Controller::discardHandwriting);
 }
 
 Controller::~Controller() {
@@ -213,17 +238,26 @@ void Controller::leave(QEvent *event) {
 
 void Controller::setAssistedHandwritingEnabled(bool enabled) {
     m_assistedHandwritingEnabled = enabled;
+    if (!enabled && m_capturingHandwriting) {
+        finishHandwritingStroke();
+    }
 }
 
 void Controller::captureHandwritingPoint(const QPointF &position) {
     Canvas &canvas{m_context->renderingContext().canvas()};
     CoordinateTransformer &transformer{m_context->spatialContext().coordinateTransformer()};
-    const QPointF worldPosition{
-        transformer.viewToWorld(position * canvas.scale())};
+    const QPointF worldPosition{transformer.viewToWorld(position * canvas.scale())};
 
     if (m_currentHandwritingStroke.isEmpty() ||
         QLineF(m_currentHandwritingStroke.back(), worldPosition).length() > 0.1) {
         m_currentHandwritingStroke.push_back(worldPosition);
+        const QColor color =
+            m_context->uiContext().propertyManager().value(Property::StrokeColor).value<QColor>();
+        if (m_currentHandwritingStroke.size() == 1) {
+            m_handwritingOverlay->startLiveStroke(worldPosition, color);
+        } else {
+            m_handwritingOverlay->appendLivePoint(worldPosition);
+        }
     }
 }
 
@@ -233,63 +267,153 @@ void Controller::finishHandwritingStroke() {
         m_pendingHandwritingStrokes.push_back(std::move(m_currentHandwritingStroke));
         m_currentHandwritingStroke.clear();
         m_handwritingTimer.start();
+        m_handwritingOverlay->clearLiveStroke();
+        updateHandwritingOverlay();
     }
 }
 
-void Controller::recognizeHandwriting() {
+void Controller::queueHandwritingBatch() {
     if (m_pendingHandwritingStrokes.isEmpty()) {
         return;
     }
 
-    Canvas &canvas{m_context->renderingContext().canvas()};
-    try {
-        if (!m_handwritingRecognizer) {
-            m_handwritingRecognizer = std::make_unique<OnlineHtrRecognizer>();
-        }
+    m_queuedHandwritingBatches.enqueue(std::move(m_pendingHandwritingStrokes));
+    m_pendingHandwritingStrokes.clear();
+    updateHandwritingOverlay();
+    processNextHandwritingBatch();
+}
 
-        const QString recognizedText = m_handwritingRecognizer->recognize(m_pendingHandwritingStrokes);
-        bool accepted = false;
-        const QString correctedText = QInputDialog::getText(
-            &canvas,
-            tr("Assisted Handwriting"),
-            tr("Review or correct the recognized text:"),
-            QLineEdit::Normal,
-            recognizedText,
-            &accepted);
+void Controller::processNextHandwritingBatch() {
+    if (m_isRecognizing || !m_reviewHandwritingStrokes.isEmpty() ||
+        m_queuedHandwritingBatches.isEmpty()) {
+        return;
+    }
 
-        if (!accepted || correctedText.trimmed().isEmpty()) {
-            m_pendingHandwritingStrokes.clear();
-            return;
-        }
+    m_reviewHandwritingStrokes = m_queuedHandwritingBatches.dequeue();
+    m_handwritingReview->setReviewText({});
+    m_handwritingReview->setBusy(true);
+    m_handwritingReview->show();
+    positionHandwritingReview();
+    updateHandwritingOverlay();
+    recognizeCurrentHandwritingBatch();
+}
 
-        QPointF textPosition = m_pendingHandwritingStrokes.front().front();
-        for (const auto &stroke : m_pendingHandwritingStrokes) {
-            for (const auto &point : stroke) {
-                textPosition.setX(std::min(textPosition.x(), point.x()));
-                textPosition.setY(std::min(textPosition.y(), point.y()));
+void Controller::recognizeCurrentHandwritingBatch() {
+    if (m_isRecognizing || m_reviewHandwritingStrokes.isEmpty()) {
+        return;
+    }
+
+    m_isRecognizing = true;
+    m_handwritingReview->setBusy(true);
+    const auto strokes = m_reviewHandwritingStrokes;
+    m_recognitionWatcher.setFuture(QtConcurrent::run([strokes]() {
+        try {
+            thread_local std::unique_ptr<OnlineHtrRecognizer> recognizer;
+            if (!recognizer) {
+                recognizer = std::make_unique<OnlineHtrRecognizer>();
             }
+            return HandwritingRecognitionResult{recognizer->recognize(strokes), {}};
+        } catch (const std::exception &error) {
+            return HandwritingRecognitionResult{{}, QString::fromUtf8(error.what())};
+        } catch (...) {
+            return HandwritingRecognitionResult{{}, QObject::tr("Unknown recognition error.")};
         }
+    }));
+}
 
+void Controller::showHandwritingResult() {
+    m_isRecognizing = false;
+    const auto result = m_recognitionWatcher.result();
+    QString error = result.error;
+    if (error.isEmpty() && result.text.isEmpty()) {
+        error = tr("No text was recognized. Edit the text or retry; your ink is still here.");
+    } else if (!error.isEmpty()) {
+        error = tr("Recognition failed: %1 Your ink is still here.").arg(error);
+    }
+    m_handwritingReview->setBusy(false);
+    m_handwritingReview->setReviewText(result.text, error);
+    positionHandwritingReview();
+}
+
+void Controller::acceptHandwriting(const QString &text) {
+    if (m_isRecognizing || m_reviewHandwritingStrokes.isEmpty() || text.trimmed().isEmpty()) {
+        return;
+    }
+
+    QPointF textPosition = m_reviewHandwritingStrokes.front().front();
+    for (const auto &stroke : m_reviewHandwritingStrokes) {
+        for (const auto &point : stroke) {
+            textPosition.setX(std::min(textPosition.x(), point.x()));
+            textPosition.setY(std::min(textPosition.y(), point.y()));
+        }
+    }
+
+    try {
         auto textItem = std::make_shared<TextItem>();
-        auto &uiContext = m_context->uiContext();
-        textItem->setProperty(Property::StrokeColor,
-                              uiContext.propertyManager().value(Property::StrokeColor));
-        textItem->setProperty(Property::FontSize,
-                              uiContext.propertyManager().value(Property::FontSize));
+        auto &propertyManager = m_context->uiContext().propertyManager();
+        textItem->setProperty(Property::StrokeColor, propertyManager.value(Property::StrokeColor));
+        textItem->setProperty(Property::FontSize, propertyManager.value(Property::FontSize));
         textItem->createTextBox(textPosition);
-        textItem->insertText(correctedText);
+        textItem->insertText(text.trimmed());
 
         m_context->spatialContext().commandHistory().insert(
             std::make_shared<InsertItemCommand>(QVector<std::shared_ptr<Item>>{textItem}));
         m_context->renderingContext().markForRender();
         m_context->renderingContext().markForUpdate();
-        m_pendingHandwritingStrokes.clear();
+        discardHandwriting();
     } catch (const std::exception &error) {
-        QMessageBox::warning(
-            &canvas,
-            tr("Handwriting Recognition Failed"),
-            QString::fromUtf8(error.what()));
+        m_handwritingReview->setReviewText(text,
+                                           tr("Could not insert text: %1 Your ink is still here.")
+                                               .arg(QString::fromUtf8(error.what())));
     }
+}
+
+void Controller::discardHandwriting() {
+    if (m_isRecognizing) {
+        return;
+    }
+
+    m_reviewHandwritingStrokes.clear();
+    m_handwritingReview->hide();
+    updateHandwritingOverlay();
+    processNextHandwritingBatch();
+}
+
+void Controller::updateHandwritingOverlay() {
+    QVector<OnlineHtrRecognizer::Stroke> strokes = m_reviewHandwritingStrokes;
+    strokes += m_pendingHandwritingStrokes;
+    for (const auto &batch : m_queuedHandwritingBatches) {
+        strokes += batch;
+    }
+    m_handwritingOverlay->setCommittedStrokes(strokes);
+}
+
+void Controller::positionHandwritingReview() {
+    if (m_reviewHandwritingStrokes.isEmpty()) {
+        return;
+    }
+
+    Canvas &canvas{m_context->renderingContext().canvas()};
+    m_handwritingReview->adjustSize();
+    const int width = std::min(520, canvas.width() - 24);
+    m_handwritingReview->resize(std::max(320, width), m_handwritingReview->sizeHint().height());
+
+    QPointF topLeft = m_reviewHandwritingStrokes.front().front();
+    for (const auto &stroke : m_reviewHandwritingStrokes) {
+        for (const auto &point : stroke) {
+            topLeft.setX(std::min(topLeft.x(), point.x()));
+            topLeft.setY(std::min(topLeft.y(), point.y()));
+        }
+    }
+
+    const QPointF viewPosition =
+        m_context->spatialContext().coordinateTransformer().worldToView(topLeft) / canvas.scale();
+    const int maxX = std::max(12, canvas.width() - m_handwritingReview->width() - 12);
+    const int maxY = std::max(12, canvas.height() - m_handwritingReview->height() - 12);
+    const int x = std::clamp(qRound(viewPosition.x()), 12, maxX);
+    const int y =
+        std::clamp(qRound(viewPosition.y()) - m_handwritingReview->height() - 12, 12, maxY);
+    m_handwritingReview->move(x, y);
 }
 
 void Controller::wheel(QWheelEvent *event) {

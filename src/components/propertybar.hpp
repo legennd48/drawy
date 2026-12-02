@@ -17,6 +17,7 @@ public:
 
     void setPropertyManager(PropertyManager *manager);
     void updateToolProperties();
+    void setAssistedHandwritingEnabled(bool enabled);
 
 public slots:
     void updateProperties(Tool &);
@@ -24,4 +25,5 @@ public slots:
 private:
     QVBoxLayout *m_layout{};
     PropertyManager *m_propertyManager{};
+    bool m_assistedHandwritingEnabled{false};
 };

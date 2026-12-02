@@ -5,16 +5,24 @@
 #pragma once
 
 #include <QDateTime>
+#include <QFutureWatcher>
 #include <QMouseEvent>
 #include <QObject>
+#include <QQueue>
 #include <QTimer>
+#include <memory>
 
 #include "../handwriting/onlinehtrrecognizer.hpp"
 #include "../tools/tool.hpp"
 
-#include <memory>
-
 class ApplicationContext;
+class HandwritingOverlay;
+class HandwritingReviewWidget;
+
+struct HandwritingRecognitionResult {
+    QString text;
+    QString error;
+};
 
 class Controller : public QObject {
     Q_OBJECT
@@ -40,7 +48,14 @@ public slots:
 private:
     void captureHandwritingPoint(const QPointF &position);
     void finishHandwritingStroke();
-    void recognizeHandwriting();
+    void queueHandwritingBatch();
+    void processNextHandwritingBatch();
+    void recognizeCurrentHandwritingBatch();
+    void showHandwritingResult();
+    void acceptHandwriting(const QString &text);
+    void discardHandwriting();
+    void updateHandwritingOverlay();
+    void positionHandwritingReview();
 
     ApplicationContext *m_context{};
     qint64 m_lastTime{};
@@ -51,8 +66,13 @@ private:
     bool m_movingWithMiddleClick{false};
     bool m_assistedHandwritingEnabled{false};
     bool m_capturingHandwriting{false};
+    bool m_isRecognizing{false};
     QTimer m_handwritingTimer;
     OnlineHtrRecognizer::Stroke m_currentHandwritingStroke;
     QVector<OnlineHtrRecognizer::Stroke> m_pendingHandwritingStrokes;
-    std::unique_ptr<OnlineHtrRecognizer> m_handwritingRecognizer;
+    QVector<OnlineHtrRecognizer::Stroke> m_reviewHandwritingStrokes;
+    QQueue<QVector<OnlineHtrRecognizer::Stroke>> m_queuedHandwritingBatches;
+    QFutureWatcher<HandwritingRecognitionResult> m_recognitionWatcher;
+    HandwritingOverlay *m_handwritingOverlay{};
+    HandwritingReviewWidget *m_handwritingReview{};
 };

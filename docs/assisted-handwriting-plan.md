@@ -227,20 +227,29 @@ The first end-to-end prototype now includes:
 
 - A separate **Assisted Handwriting** toolbar toggle; it does not change the
   selected drawing tool.
+- Visible, temporary ink while a stroke is being captured and while a result
+  is waiting for review. Uncommitted ink is retained until accepted or
+  explicitly discarded.
 - Local pointer-stroke capture while the toggle is on. A 900 ms pause groups
-  the collected strokes into one recognition request.
-- ONNX Runtime inference with the bundled 3.8 MB OnlineHTR model, followed by
-  an editable review dialog. Accepted text is inserted as a normal text item,
-  so it uses the existing font, selection, undo, and save/load behavior.
+  the collected strokes into one recognition request; subsequent batches wait
+  in a queue while the current result is reviewed.
+- ONNX Runtime inference with the bundled 3.8 MB OnlineHTR model, running in a
+  background task. A non-modal inline editor offers accept, retry, and discard.
+  Accepted text is inserted as a normal text item, so it uses the existing
+  font, selection, undo, and save/load behavior.
+- Assisted-mode property controls for text color and font size, independent of
+  the selected drawing tool.
 - A smoke test that exercises empty-input validation and a real local model
-  inference.
+  inference, plus a review-widget test for editing and its available actions.
 
-This is a proof of concept, not yet a release-ready recognizer. Recognition is
-synchronous and can briefly block the UI; the pause-based grouping can mistake
-multiple words for one line or split a word if the writer pauses. The model is
-not yet validated against Drawy users' handwriting, and its reported exact-word
-recall is low enough that correction is essential. The model card declares the
-weights MIT-licensed, but the IAM-OnDB dataset terms still need review before
-redistributing a production package. Ubuntu builds now require the ONNX
-Runtime development package; the Flatpak manifest still needs a bundled runtime
-module before it can build this prototype.
+This remains a proof of concept, not a release-ready recognizer. The
+pause-based grouping can mistake multiple words for one line or split a word if
+the writer pauses. The model is not validated against Drawy users' handwriting,
+and its reported exact-word recall is low enough that correction is essential.
+The next recognition milestone is to gather an opt-in, locally stored set of
+representative writing samples and compare candidate models using character
+and word error rates before selecting or tuning a recognizer. The model card
+declares the weights MIT-licensed, but the IAM-OnDB dataset terms still need
+review before redistributing a production package. Ubuntu builds now require
+the ONNX Runtime development package; the Flatpak manifest still needs a
+bundled runtime module before it can build this prototype.

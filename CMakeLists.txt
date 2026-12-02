@@ -10,10 +10,12 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+include(CTest)
 
 # Find Qt6
 find_package(Qt6 REQUIRED
     COMPONENTS
+        Concurrent
         OpenGLWidgets
         LinguistTools
 )
@@ -54,10 +56,15 @@ find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
 
 target_include_directories(${PROJECT_NAME} PRIVATE ${ZSTD_INCLUDE_DIRS})
 target_include_directories(${PROJECT_NAME} PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
-target_link_libraries(${PROJECT_NAME} PRIVATE ${ZSTD_LIBRARIES} ${ONNXRUNTIME_LIBRARY})
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    ${ZSTD_LIBRARIES}
+    ${ONNXRUNTIME_LIBRARY}
+    Qt6::Concurrent
+)
 
-include(CTest)
 if (BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+
     add_executable(onlinehtrrecognizertest
         tests/onlinehtrrecognizertest.cpp
         src/handwriting/onlinehtrrecognizer.cpp
@@ -66,6 +73,16 @@ if (BUILD_TESTING)
     target_include_directories(onlinehtrrecognizertest PRIVATE ${ONNXRUNTIME_INCLUDE_DIR})
     target_link_libraries(onlinehtrrecognizertest PRIVATE Qt6::Core ${ONNXRUNTIME_LIBRARY})
     add_test(NAME onlinehtrrecognizertest COMMAND onlinehtrrecognizertest)
+
+    add_executable(handwritingreviewwidgettest
+        tests/handwritingreviewwidgettest.cpp
+        src/handwriting/handwritingreviewwidget.cpp
+    )
+    target_link_libraries(handwritingreviewwidgettest PRIVATE Qt6::Widgets Qt6::Test)
+    add_test(NAME handwritingreviewwidgettest COMMAND handwritingreviewwidgettest)
+    set_tests_properties(handwritingreviewwidgettest PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    )
 endif()
 
 # Set bundle properties for macOS / iOS.

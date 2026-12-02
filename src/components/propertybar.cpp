@@ -53,6 +53,13 @@ void PropertyBar::updateProperties(Tool &tool) {
     }
 
     QVector<Property::Type> properties{tool.properties()};
+    if (m_assistedHandwritingEnabled) {
+        for (Property::Type property : {Property::StrokeColor, Property::FontSize}) {
+            if (!properties.contains(property)) {
+                properties.push_back(property);
+            }
+        }
+    }
     if (properties.empty()) {
         hide();
     } else {
@@ -79,4 +86,9 @@ void PropertyBar::updateProperties(Tool &tool) {
     }
 
     update();
+}
+
+void PropertyBar::setAssistedHandwritingEnabled(bool enabled) {
+    m_assistedHandwritingEnabled = enabled;
+    updateToolProperties();
 }

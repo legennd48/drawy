@@ -83,6 +83,10 @@ void UIContext::setUIContext() {
                      &ToolBar::toolChanged,
                      m_propertyBar,
                      &PropertyBar::updateProperties);
+    QObject::connect(m_toolBar,
+                     &ToolBar::assistedHandwritingToggled,
+                     m_propertyBar,
+                     &PropertyBar::setAssistedHandwritingEnabled);
 
     QObject::connect(&m_actionBar->button(1), &QPushButton::clicked, this, [this]() {
         m_applicationContext->renderingContext().updateZoomFactor(-1);
